@@ -1,0 +1,511 @@
+// Modelo de dados — Assistência Social Municipal (referência SUAS / CadÚnico)
+// Multi-tenant: todas as entidades operacionais possuem tenantId
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+// --- Tenancy & segurança ---
+
+model Tenant {
+  id        String   @id @default(uuid())
+  name      String
+  slug      String   @unique
+  cnpj      String?  @unique
+  isActive  Boolean  @default(true)
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  users              User[]
+  auditLogs          AuditLog[]
+  persons            Person[]
+  families           Family[]
+  units              OrganizationalUnit[]
+  teams              Team[]
+  serviceRecords     ServiceRecord[]
+  benefitTypes       BenefitType[]
+  benefitInventories BenefitInventory[]
+  benefitGrants      BenefitGrant[]
+  socialPrograms     SocialProgram[]
+  formTemplates      FormTemplate[]
+  familyPlans        FamilyPlan[]
+  pias               Pia[]
+  monitoringRecords  MonitoringRecord[]
+  documents          Document[]
+  integrationConfigs IntegrationConfig[]
+  personMerges       PersonMerge[]
+}
+
+model User {
+  id               String    @id @default(uuid())
+  tenantId         String
+  email            String
+  passwordHash     String
+  name             String
+  isActive         Boolean   @default(true)
+  accessExpiresAt  DateTime?
+  mustResetPassword Boolean  @default(false)
+  passwordResetToken String? @unique
+  passwordResetExpires DateTime?
+  createdAt        DateTime  @default(now())
+  updatedAt        DateTime  @updatedAt
+
+  tenant    Tenant     @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  roles     UserRole[]
+  auditLogs AuditLog[]
+
+  @@unique([tenantId, email])
+  @@index([tenantId])
+}
+
+model Role {
+  id          String @id @default(uuid())
+  name        String
+  description String?
+  isSystem    Boolean @default(false)
+
+  permissions RolePermission[]
+  users       UserRole[]
+}
+
+model Permission {
+  id          String @id @default(uuid())
+  code        String @unique
+  description String?
+
+  roles RolePermission[]
+}
+
+model RolePermission {
+  roleId       String
+  permissionId String
+
+  role       Role       @relation(fields: [roleId], references: [id], onDelete: Cascade)
+  permission Permission @relation(fields: [permissionId], references: [id], onDelete: Cascade)
+
+  @@id([roleId, permissionId])
+}
+
+model UserRole {
+  userId String
+  roleId String
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+  role Role @relation(fields: [roleId], references: [id], onDelete: Cascade)
+
+  @@id([userId, roleId])
+}
+
+model AuditLog {
+  id         String   @id @default(uuid())
+  tenantId   String
+  userId     String?
+  action     String
+  entity     String
+  entityId   String?
+  metadata   Json?
+  ip         String?
+  userAgent  String?
+  createdAt  DateTime @default(now())
+
+  tenant Tenant @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  user   User?  @relation(fields: [userId], references: [id], onDelete: SetNull)
+
+  @@index([tenantId, createdAt])
+  @@index([entity, entityId])
+}
+
+// --- Referência IBGE (global, sem tenant) ---
+
+model IbgeState {
+  id       String     @id @default(uuid())
+  ibgeCode Int        @unique
+  uf       String     @unique @db.VarChar(2)
+  name     String
+  cities   IbgeCity[]
+}
+
+model IbgeCity {
+  id       String    @id @default(uuid())
+  ibgeCode Int       @unique
+  name     String
+  stateId  String
+  state    IbgeState @relation(fields: [stateId], references: [id], onDelete: Cascade)
+  persons  Person[]
+
+  @@index([stateId])
+  @@index([name])
+}
+
+// --- Pessoas e famílias (estilo CadÚnico) ---
+
+model Person {
+  id              String    @id @default(uuid())
+  tenantId        String
+  nis             String?   @unique
+  cpf             String?
+  fullName        String
+  birthDate       DateTime?
+  gender          String?
+  raceColor       String?
+  nationality     String?
+  motherName      String?
+  phone           String?
+  email           String?
+  street          String?
+  streetType      String?
+  streetTitle     String?
+  streetName      String?
+  number          String?
+  numberComplement String?
+  complement      String?
+  neighborhood    String?
+  locationReference String?
+  city            String?
+  state           String?
+  cityId          String?
+  cep             String?
+  latitude        Decimal?  @db.Decimal(10, 7)
+  longitude       Decimal?  @db.Decimal(10, 7)
+  educationLevel  String?
+  employmentStatus String?
+  isActive        Boolean   @default(true)
+  mergedIntoId    String?
+  createdAt       DateTime  @default(now())
+  updatedAt       DateTime  @updatedAt
+
+  tenant         Tenant          @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  ibgeCity       IbgeCity?       @relation(fields: [cityId], references: [id], onDelete: SetNull)
+  mergedInto     Person?         @relation("PersonMerge", fields: [mergedIntoId], references: [id])
+  mergedFrom     Person[]        @relation("PersonMerge")
+  familyMembers  FamilyMember[]
+  serviceRecords ServiceRecord[] @relation("Professional")
+  serviceAsBeneficiary ServiceRecord[] @relation("Beneficiary")
+  benefitGrants  BenefitGrant[]
+  pias           Pia[]
+  teamMemberships TeamMember[]
+
+  @@index([tenantId])
+  @@index([tenantId, cpf])
+  @@index([cityId])
+}
+
+model Family {
+  id              String    @id @default(uuid())
+  tenantId        String
+  familyCode      String?
+  monthlyIncome   Decimal?  @db.Decimal(14, 2)
+  perCapitaIncome Decimal?  @db.Decimal(14, 2)
+  vulnerabilityScore Int?
+  vulnerabilityNotes String?
+  latitude        Decimal?  @db.Decimal(10, 7)
+  longitude       Decimal?  @db.Decimal(10, 7)
+  addressLine     String?
+  createdAt       DateTime  @default(now())
+  updatedAt       DateTime  @updatedAt
+
+  tenant        Tenant         @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  members       FamilyMember[]
+  serviceRecords ServiceRecord[]
+  familyPlans   FamilyPlan[]
+
+  @@unique([tenantId, familyCode])
+  @@index([tenantId])
+}
+
+model FamilyMember {
+  id        String @id @default(uuid())
+  familyId  String
+  personId  String
+  kinship   String
+  isResponsible Boolean @default(false)
+
+  family Family @relation(fields: [familyId], references: [id], onDelete: Cascade)
+  person Person @relation(fields: [personId], references: [id], onDelete: Cascade)
+
+  @@unique([familyId, personId])
+}
+
+// --- Estrutura organizacional ---
+
+model OrganizationalUnit {
+  id          String   @id @default(uuid())
+  tenantId    String
+  name        String
+  type        UnitType
+  address     String?
+  phone       String?
+  latitude    Decimal? @db.Decimal(10, 7)
+  longitude   Decimal? @db.Decimal(10, 7)
+  isActive    Boolean  @default(true)
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  tenant Tenant @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  teams  Team[]
+  serviceRecords ServiceRecord[]
+
+  @@index([tenantId, type])
+}
+
+enum UnitType {
+  CRAS
+  CREAS
+  OUTRO
+}
+
+model Team {
+  id        String   @id @default(uuid())
+  tenantId  String
+  unitId    String?
+  name      String
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  tenant Tenant              @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  unit   OrganizationalUnit? @relation(fields: [unitId], references: [id])
+  members TeamMember[]
+}
+
+model TeamMember {
+  id        String   @id @default(uuid())
+  teamId    String
+  personId  String
+  roleTitle String?
+
+  team   Team   @relation(fields: [teamId], references: [id], onDelete: Cascade)
+  person Person @relation(fields: [personId], references: [id], onDelete: Cascade)
+}
+
+// --- Atendimentos ---
+
+model ServiceRecord {
+  id               String    @id @default(uuid())
+  tenantId         String
+  unitId           String?
+  familyId         String?
+  beneficiaryId    String?
+  professionalId   String?
+  occurredAt       DateTime  @default(now())
+  type             String
+  summary          String?
+  detailedNotes    String?
+  isConfidential   Boolean   @default(false)
+  createdAt        DateTime  @default(now())
+  updatedAt        DateTime  @updatedAt
+
+  tenant       Tenant              @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  unit         OrganizationalUnit? @relation(fields: [unitId], references: [id])
+  family       Family?             @relation(fields: [familyId], references: [id])
+  beneficiary  Person?             @relation("Beneficiary", fields: [beneficiaryId], references: [id])
+  professional Person?             @relation("Professional", fields: [professionalId], references: [id])
+  referrals    Referral[]
+}
+
+model Referral {
+  id               String   @id @default(uuid())
+  serviceRecordId  String
+  destination      String
+  reason           String?
+  status           String    @default("PENDENTE")
+  createdAt        DateTime  @default(now())
+
+  serviceRecord ServiceRecord @relation(fields: [serviceRecordId], references: [id], onDelete: Cascade)
+}
+
+// --- Benefícios eventuais ---
+
+model BenefitType {
+  id          String   @id @default(uuid())
+  tenantId    String
+  name        String
+  description String?
+  unit        String?
+  createdAt   DateTime @default(now())
+
+  tenant      Tenant             @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  inventories BenefitInventory[]
+  grants      BenefitGrant[]
+}
+
+model BenefitInventory {
+  id            String   @id @default(uuid())
+  tenantId      String
+  benefitTypeId String
+  quantity      Int      @default(0)
+  batchNotes    String?
+  updatedAt     DateTime @updatedAt
+
+  tenant      Tenant      @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  benefitType BenefitType @relation(fields: [benefitTypeId], references: [id], onDelete: Cascade)
+}
+
+model BenefitGrant {
+  id            String   @id @default(uuid())
+  tenantId      String
+  benefitTypeId String
+  personId      String
+  quantity      Int      @default(1)
+  grantedAt     DateTime @default(now())
+  notes         String?
+
+  tenant      Tenant      @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  benefitType BenefitType @relation(fields: [benefitTypeId], references: [id], onDelete: Cascade)
+  person      Person      @relation(fields: [personId], references: [id], onDelete: Cascade)
+}
+
+// --- Programas sociais ---
+
+model SocialProgram {
+  id          String            @id @default(uuid())
+  tenantId    String
+  programType SocialProgramType
+  externalId  String?
+  metadata    Json?
+  createdAt   DateTime          @default(now())
+  updatedAt   DateTime          @updatedAt
+
+  tenant Tenant @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+
+  @@index([tenantId, programType])
+}
+
+enum SocialProgramType {
+  BOLSA_FAMILIA
+  BPC
+  OUTRO
+}
+
+// --- Instrumentos técnicos (form builder) ---
+
+model FormTemplate {
+  id          String   @id @default(uuid())
+  tenantId    String
+  title       String
+  description String?
+  schemaJson  Json
+  isActive    Boolean  @default(true)
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  tenant    Tenant         @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  responses FormResponse[]
+}
+
+model FormResponse {
+  id             String   @id @default(uuid())
+  formTemplateId String
+  subjectType    String?
+  subjectId      String?
+  answersJson    Json
+  createdAt      DateTime @default(now())
+
+  formTemplate FormTemplate @relation(fields: [formTemplateId], references: [id], onDelete: Cascade)
+}
+
+// --- Acompanhamento social ---
+
+model FamilyPlan {
+  id          String   @id @default(uuid())
+  tenantId    String
+  familyId    String
+  title       String
+  goalsJson   Json?
+  status      String   @default("EM_ANDAMENTO")
+  startedAt   DateTime @default(now())
+  closedAt    DateTime?
+
+  tenant Tenant @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  family Family @relation(fields: [familyId], references: [id], onDelete: Cascade)
+}
+
+model Pia {
+  id          String   @id @default(uuid())
+  tenantId    String
+  personId    String
+  contentJson Json
+  status      String   @default("RASCUNHO")
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  tenant Tenant @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  person Person @relation(fields: [personId], references: [id], onDelete: Cascade)
+}
+
+model MonitoringRecord {
+  id          String   @id @default(uuid())
+  tenantId    String
+  referenceType String
+  referenceId String
+  notes       String?
+  nextVisitAt DateTime?
+  createdAt   DateTime @default(now())
+
+  tenant Tenant @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+}
+
+// --- Documentos ---
+
+model Document {
+  id           String   @id @default(uuid())
+  tenantId     String
+  title        String
+  storageKey   String
+  mimeType     String?
+  sizeBytes    Int?
+  relatedType  String?
+  relatedId    String?
+  createdAt    DateTime @default(now())
+
+  tenant     Tenant             @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  signatures DocumentSignature[]
+}
+
+model DocumentSignature {
+  id          String   @id @default(uuid())
+  documentId  String
+  signerName  String
+  signedAt    DateTime?
+  method      String   @default("INTERNA")
+
+  document Document @relation(fields: [documentId], references: [id], onDelete: Cascade)
+}
+
+// --- Unificação de cadastros ---
+
+model PersonMerge {
+  id           String   @id @default(uuid())
+  tenantId     String
+  sourceId     String
+  targetId     String
+  reason       String?
+  performedAt  DateTime @default(now())
+
+  tenant Tenant @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+}
+
+// --- Integrações externas (stubs) ---
+
+model IntegrationConfig {
+  id          String            @id @default(uuid())
+  tenantId    String
+  provider    IntegrationProvider
+  enabled     Boolean           @default(false)
+  settingsJson Json?
+  lastSyncAt  DateTime?
+
+  tenant Tenant @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+
+  @@unique([tenantId, provider])
+}
+
+enum IntegrationProvider {
+  CADUNICO
+  SICON
+  SIBEC
+}
